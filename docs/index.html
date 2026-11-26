@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TS-AI · Search-based test generation for an MNIST classifier</title>
-<meta name="description" content="Generating realistic handwritten digits that fool a 99%-accurate MNIST classifier, using SVG mutation, hill climbing and a VAE validity check.">
+<title>TS-AI · Black-box mutation attacks on an image classifier</title>
+<meta name="description" content="Black-box adversarial attacks that change the stroke data behind handwritten digits so a 99%-accurate classifier fails, and how such attacks are found.">
 <style>
   :root {
     --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a65; --line: #e4e1d9;
@@ -80,6 +80,24 @@
   .maps figcaption { font-size: 14px; color: #555; text-align: center; padding: 4px 0 6px; }
   @media (max-width: 640px) { .maps { grid-template-columns: 1fr; } }
 
+  .threat { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 0; }
+  .threat > div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .threat dt { font: 600 12px/1 var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin-bottom: 8px; }
+  .threat dd { margin: 0; font-size: 14px; line-height: 1.45; }
+  @media (max-width: 800px) { .threat { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 500px) { .threat { grid-template-columns: 1fr; } }
+
+  .strategies { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .strat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
+  .strat.hi { border-color: var(--accent); }
+  .strat .tag { display: inline-block; font: 600 12px/1 var(--mono); color: var(--accent); background: var(--accent-soft); padding: 5px 8px; border-radius: 6px; }
+  .strat h3 { margin: 12px 0 6px; font-size: 18px; }
+  .strat p { margin: 0; color: var(--muted); font-size: 15px; }
+  @media (max-width: 640px) { .strategies { grid-template-columns: 1fr; } }
+
+  .takeaways { padding: 0; list-style: none; display: grid; gap: 12px; }
+  .takeaways li { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 18px; }
+
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; overflow-x: auto; font: 14px/1.6 var(--mono); }
   pre .c { color: var(--muted); }
   footer { margin-top: 80px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
@@ -88,9 +106,9 @@
 <body>
 <main>
   <header>
-    <div class="eyebrow">Testing &amp; Security of AI Systems</div>
-    <h1>Digits that still look like a 9, but fool the classifier</h1>
-    <p class="lede">TS-AI turns MNIST digits into vector drawings, mutates their strokes, and searches for versions that a 99%-accurate classifier gets wrong. A variational autoencoder then checks the results still look like real handwriting.</p>
+    <div class="eyebrow">AI security · adversarial attacks</div>
+    <h1>You still see a 9. The model sees a 4.</h1>
+    <p class="lede">TS-AI attacks a 99%-accurate image classifier by changing the <em>data behind the image</em>: the stroke geometry of each digit. The image stays recognisable to a human, but inference fails. The attacker never sees the model's internals; it only sends inputs and reads outputs. This project explores how such attacks are found.</p>
     <div class="btns">
       <a class="btn primary" href="https://github.com/CedricBohni/TS-AI">View on GitHub</a>
       <a class="btn" href="#run">Run it yourself</a>
@@ -98,31 +116,61 @@
   </header>
 
   <section>
-    <h2>Generated failures</h2>
-    <p class="sub">Each original is classified correctly as <strong>9</strong>. The mutated version, found by hill climbing, is not. One example per wrong label.</p>
+    <h2>Successful attacks</h2>
+    <p class="sub">Each original is classified correctly as <strong>9</strong>. After the attack, the same digit is misclassified. One example per wrong label, found by the hill-climbing attack in a 2-minute run.</p>
     <div class="gallery" id="gallery"></div>
   </section>
 
   <section>
-    <h2>How it works</h2>
-    <p class="sub">The search works on stroke geometry rather than individual pixels, so changes look like natural variation in handwriting rather than pixel noise.</p>
+    <h2>Threat model</h2>
+    <p class="sub">The setting of a deployed model behind an API: you can use it, but not look inside.</p>
+    <div class="threat">
+      <div><dt>Target</dt><dd>CNN digit classifier, 99% test accuracy</dd></div>
+      <div><dt>Knowledge</dt><dd>None: no weights, architecture or gradients</dd></div>
+      <div><dt>Access</dt><dd>Query only: submit an image, read the label or confidence scores</dd></div>
+      <div><dt>Goal</dt><dd>Any wrong label (untargeted)</dd></div>
+      <div><dt>Constraint</dt><dd>The input must still look like the original digit</dd></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Changing the data, not the picture</h2>
+    <p class="sub">Classic adversarial examples add pixel noise computed from gradients. This attack goes one level deeper. Each digit is turned into a vector drawing, and the attack edits its strokes: a loop opens a little, a curve bends, a tail shortens. These are the kinds of variation real handwriting has, so a human hardly notices, but the model's decision flips.</p>
     <div class="pipeline">
-      <div class="step"><h3>Filter seeds</h3><p>Keep digits the model labels correctly, and that keep their label after a round trip through SVG.</p></div>
-      <div class="step"><h3>Vectorize</h3><p>Trace the 28×28 bitmap into SVG lines, Bézier curves and arcs with potrace.</p></div>
-      <div class="step"><h3>Mutate</h3><p>Move every control point by a random offset. <code>extent</code> sets the size.</p></div>
-      <div class="step"><h3>Search</h3><p>Hill climbing keeps a mutation only if confidence in the true label drops, and shrinks the step size over time.</p></div>
-      <div class="step"><h3>Evaluate</h3><p>Plot failures by boldness and discontinuity. Flag unrealistic ones by VAE reconstruction loss.</p></div>
+      <div class="step"><h3>Pick targets</h3><p>Start from digits the model classifies correctly and that survive a round trip through SVG.</p></div>
+      <div class="step"><h3>Vectorize</h3><p>Trace the 28×28 bitmap into SVG lines, Bézier curves and arcs.</p></div>
+      <div class="step"><h3>Mutate</h3><p>Move the stroke control points by a random offset of size <code>extent</code>.</p></div>
+      <div class="step"><h3>Query</h3><p>Rasterize the result and send it to the model as a black box.</p></div>
+      <div class="step"><h3>Verify</h3><p>Check the attack still looks real (VAE) and map how diverse the failures are.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>How the attacks are found</h2>
+    <p class="sub">The space of possible mutations is huge. The question is how to search it with as few queries as possible.</p>
+    <div class="strategies">
+      <div class="strat">
+        <div class="tag">Decision-based</div>
+        <h3>Random attack</h3>
+        <p>Apply a random mutation and check whether the predicted label changed. It needs only the model's top answer, but searches blindly.</p>
+      </div>
+      <div class="strat hi">
+        <div class="tag">Score-based</div>
+        <h3>Hill-climbing attack</h3>
+        <p>Read the model's confidence in the true label after each mutation. Keep the change only if confidence drops. Start with big moves and shrink them as the digit nears the decision boundary. The leaked score is a direction signal that needs no gradients.</p>
+      </div>
     </div>
   </section>
 
   <section>
     <h2>Results</h2>
-    <p class="sub">Class 9, 100 seed images, 120-second budget per strategy, CPU only.</p>
+    <p class="sub">Class 9, 100 target images, 120-second attack budget per strategy, CPU only.</p>
     <div class="stats">
-      <div class="stat hi"><div class="num">375</div><div class="lbl">failures found by hill climbing</div></div>
-      <div class="stat"><div class="num">226</div><div class="lbl">failures found by random mutation</div></div>
-      <div class="stat"><div class="num">1.7×</div><div class="lbl">more failures from directed search in the same time</div></div>
+      <div class="stat hi"><div class="num">375</div><div class="lbl">adversarial inputs from the hill-climbing attack</div></div>
+      <div class="stat"><div class="num">226</div><div class="lbl">adversarial inputs from the random attack</div></div>
+      <div class="stat"><div class="num">1.7×</div><div class="lbl">more successful attacks when confidence scores are exposed</div></div>
     </div>
+    <p class="sub" style="margin-top:24px">The model's weak spots match intuition: the attack mostly turns 9s into <strong>4</strong>s (open the loop) and <strong>7</strong>s (straighten it), the digits that differ from a 9 by one stroke.</p>
 
     <div class="bars">
       <h3>What the 9s were mistaken for</h3>
@@ -131,25 +179,34 @@
     </div>
 
     <div class="maps">
-      <figure><img src="assets/feature_map_hill_climb.png" alt="Feature map of hill-climbing failures by boldness and discontinuity"><figcaption>Hill climbing: failures by boldness × discontinuity</figcaption></figure>
-      <figure><img src="assets/feature_map_random.png" alt="Feature map of random-mutation failures by boldness and discontinuity"><figcaption>Random mutation: failures by boldness × discontinuity</figcaption></figure>
+      <figure><img src="assets/feature_map_hill_climb.png" alt="Feature map of successful hill-climbing attacks by boldness and discontinuity"><figcaption>Hill-climbing attack: diversity by boldness × discontinuity</figcaption></figure>
+      <figure><img src="assets/feature_map_random.png" alt="Feature map of successful random attacks by boldness and discontinuity"><figcaption>Random attack: diversity by boldness × discontinuity</figcaption></figure>
     </div>
+  </section>
+
+  <section>
+    <h2>Takeaways for defenders</h2>
+    <ul class="takeaways">
+      <li><strong>Accuracy is not robustness.</strong> 99% on the test set says little about small, natural-looking structural changes.</li>
+      <li><strong>Confidence scores leak.</strong> Returning only the label slows query attacks down, but does not stop them.</li>
+      <li><strong>Attacks become tests.</strong> The adversarial inputs found here can be used for adversarial training, or kept as a regression suite for the model.</li>
+    </ul>
   </section>
 
   <section id="run">
     <h2>Run it yourself</h2>
     <p class="sub">Everything runs in a Docker dev container. Open the repository in VS Code, choose <em>Reopen in Container</em>, download the pretrained models, then:</p>
-<pre><span class="c"># random baseline</span>
+<pre><span class="c"># random attack (label only)</span>
 python main.py --find_random_mutations --label 9 --sample_size 100 --time_budget 120
 
-<span class="c"># directed search</span>
+<span class="c"># hill-climbing attack (confidence scores)</span>
 python main.py --find_hill_mutations --label 9 --sample_size 100 --time_budget 120 \
     --max_steps 500 --base_extent 0.5</pre>
     <p class="sub">Full setup instructions are in the <a href="https://github.com/CedricBohni/TS-AI#running-it">README</a>.</p>
   </section>
 
   <footer>
-    <span>Python · PyTorch · potrace · cairosvg · SVG mutation · VAE</span>
+    <span>Python · PyTorch · black-box attacks · SVG mutation · VAE</span>
     <span>MIT License · <a href="https://github.com/CedricBohni/TS-AI">CedricBohni/TS-AI</a></span>
   </footer>
 </main>
@@ -163,7 +220,7 @@ python main.py --find_hill_mutations --label 9 --sample_size 100 --time_budget 1
     <div class="pair">
       <div class="imgs">
         <figure><img src="assets/ex_${e.id}_orig.png" alt="Original digit 9"><figcaption>original</figcaption></figure>
-        <figure><img src="assets/ex_${e.id}_mut.png" alt="Mutated digit classified as ${e.pred}"><figcaption>mutated</figcaption></figure>
+        <figure><img src="assets/ex_${e.id}_mut.png" alt="Attacked digit classified as ${e.pred}"><figcaption>attacked</figcaption></figure>
       </div>
       <div class="verdict"><span class="true">true 9</span><span class="pred">predicted ${e.pred}</span></div>
     </div>`).join("");

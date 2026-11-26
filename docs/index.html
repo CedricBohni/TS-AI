@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TS-AI · Search-based test generation for an MNIST classifier</title>
+<meta name="description" content="Generating realistic handwritten digits that fool a 99%-accurate MNIST classifier, using SVG mutation, hill climbing and a VAE validity check.">
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a65; --line: #e4e1d9;
+    --card: #ffffff; --accent: #c2410c; --accent-soft: #fde7da; --ok: #15803d;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141412; --fg: #ecebe6; --muted: #a09e96; --line: #2c2b28;
+      --card: #1c1c1a; --accent: #fb923c; --accent-soft: #3a2416; --ok: #4ade80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 0 24px 80px; }
+  a { color: var(--accent); }
+  header { padding: 72px 0 40px; }
+  .eyebrow { font: 600 13px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.1; margin: 16px 0 20px; letter-spacing: -0.02em; max-width: 18ch; }
+  .lede { font-size: 20px; color: var(--muted); max-width: 60ch; margin: 0 0 28px; }
+  .btns { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--fg); background: var(--card); }
+  .btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  h2 { font-size: 26px; margin: 72px 0 8px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 28px; max-width: 62ch; }
+
+  /* gallery */
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+  .pair { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .imgs figure { margin: 0; }
+  .imgs img { width: 100%; aspect-ratio: 1; image-rendering: pixelated; border-radius: 6px; display: block; }
+  .imgs figcaption { font: 12px/1.4 var(--mono); color: var(--muted); margin-top: 6px; text-align: center; }
+  .verdict { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font: 600 14px/1 var(--mono); }
+  .verdict .true { color: var(--ok); }
+  .verdict .pred { color: var(--accent); background: var(--accent-soft); padding: 5px 8px; border-radius: 6px; }
+
+  /* pipeline */
+  .pipeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; counter-reset: step; }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; position: relative; }
+  .step::before { counter-increment: step; content: "0" counter(step); font: 600 12px/1 var(--mono); color: var(--accent); }
+  .step h3 { font-size: 16px; margin: 10px 0 6px; }
+  .step p { font-size: 14px; color: var(--muted); margin: 0; line-height: 1.5; }
+  @media (max-width: 800px) { .pipeline { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 500px) { .pipeline { grid-template-columns: 1fr; } }
+
+  /* results */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .stat .num { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+  .stat .lbl { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  .stat.hi .num { color: var(--accent); }
+  @media (max-width: 640px) { .stats { grid-template-columns: 1fr; } }
+
+  .bars { margin-top: 28px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; }
+  .bars h3 { font-size: 15px; margin: 0 0 4px; }
+  .legend { display: flex; gap: 18px; font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .row { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 12px; margin: 6px 0; }
+  .row .k { font: 13px var(--mono); color: var(--muted); }
+  .row .b { display: grid; gap: 3px; }
+  .bar { height: 10px; border-radius: 3px; position: relative; }
+  .bar span { position: absolute; left: calc(100% + 6px); top: -3px; font: 11px var(--mono); color: var(--muted); }
+  .bar.h { background: var(--accent); }
+  .bar.r { background: var(--muted); opacity: .55; }
+
+  .maps { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 28px; }
+  .maps figure { margin: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; }
+  .maps img { width: 100%; display: block; }
+  .maps figcaption { font-size: 14px; color: #555; text-align: center; padding: 4px 0 6px; }
+  @media (max-width: 640px) { .maps { grid-template-columns: 1fr; } }
+
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; overflow-x: auto; font: 14px/1.6 var(--mono); }
+  pre .c { color: var(--muted); }
+  footer { margin-top: 80px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Testing &amp; Security of AI Systems</div>
+    <h1>Digits that still look like a 9, but fool the classifier</h1>
+    <p class="lede">TS-AI turns MNIST digits into vector drawings, mutates their strokes, and searches for versions that a 99%-accurate classifier gets wrong. A variational autoencoder then checks the results still look like real handwriting.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://github.com/CedricBohni/TS-AI">View on GitHub</a>
+      <a class="btn" href="#run">Run it yourself</a>
+    </div>
+  </header>
+
+  <section>
+    <h2>Generated failures</h2>
+    <p class="sub">Each original is classified correctly as <strong>9</strong>. The mutated version, found by hill climbing, is not. One example per wrong label.</p>
+    <div class="gallery" id="gallery"></div>
+  </section>
+
+  <section>
+    <h2>How it works</h2>
+    <p class="sub">The search works on stroke geometry rather than individual pixels, so changes look like natural variation in handwriting rather than pixel noise.</p>
+    <div class="pipeline">
+      <div class="step"><h3>Filter seeds</h3><p>Keep digits the model labels correctly, and that keep their label after a round trip through SVG.</p></div>
+      <div class="step"><h3>Vectorize</h3><p>Trace the 28×28 bitmap into SVG lines, Bézier curves and arcs with potrace.</p></div>
+      <div class="step"><h3>Mutate</h3><p>Move every control point by a random offset. <code>extent</code> sets the size.</p></div>
+      <div class="step"><h3>Search</h3><p>Hill climbing keeps a mutation only if confidence in the true label drops, and shrinks the step size over time.</p></div>
+      <div class="step"><h3>Evaluate</h3><p>Plot failures by boldness and discontinuity. Flag unrealistic ones by VAE reconstruction loss.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Results</h2>
+    <p class="sub">Class 9, 100 seed images, 120-second budget per strategy, CPU only.</p>
+    <div class="stats">
+      <div class="stat hi"><div class="num">375</div><div class="lbl">failures found by hill climbing</div></div>
+      <div class="stat"><div class="num">226</div><div class="lbl">failures found by random mutation</div></div>
+      <div class="stat"><div class="num">1.7×</div><div class="lbl">more failures from directed search in the same time</div></div>
+    </div>
+
+    <div class="bars">
+      <h3>What the 9s were mistaken for</h3>
+      <div class="legend"><span><i style="background:var(--accent)"></i>Hill climbing</span><span><i style="background:var(--muted);opacity:.55"></i>Random</span></div>
+      <div id="bars"></div>
+    </div>
+
+    <div class="maps">
+      <figure><img src="assets/feature_map_hill_climb.png" alt="Feature map of hill-climbing failures by boldness and discontinuity"><figcaption>Hill climbing: failures by boldness × discontinuity</figcaption></figure>
+      <figure><img src="assets/feature_map_random.png" alt="Feature map of random-mutation failures by boldness and discontinuity"><figcaption>Random mutation: failures by boldness × discontinuity</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="run">
+    <h2>Run it yourself</h2>
+    <p class="sub">Everything runs in a Docker dev container. Open the repository in VS Code, choose <em>Reopen in Container</em>, download the pretrained models, then:</p>
+<pre><span class="c"># random baseline</span>
+python main.py --find_random_mutations --label 9 --sample_size 100 --time_budget 120
+
+<span class="c"># directed search</span>
+python main.py --find_hill_mutations --label 9 --sample_size 100 --time_budget 120 \
+    --max_steps 500 --base_extent 0.5</pre>
+    <p class="sub">Full setup instructions are in the <a href="https://github.com/CedricBohni/TS-AI#running-it">README</a>.</p>
+  </section>
+
+  <footer>
+    <span>Python · PyTorch · potrace · cairosvg · SVG mutation · VAE</span>
+    <span>MIT License · <a href="https://github.com/CedricBohni/TS-AI">CedricBohni/TS-AI</a></span>
+  </footer>
+</main>
+
+<script>
+  const examples = [
+    { id: 6787, pred: 1 }, { id: 3840, pred: 2 }, { id: 9357, pred: 3 }, { id: 8897, pred: 4 },
+    { id: 4240, pred: 5 }, { id: 9668, pred: 7 }, { id: 7964, pred: 8 },
+  ];
+  document.getElementById("gallery").innerHTML = examples.map(e => `
+    <div class="pair">
+      <div class="imgs">
+        <figure><img src="assets/ex_${e.id}_orig.png" alt="Original digit 9"><figcaption>original</figcaption></figure>
+        <figure><img src="assets/ex_${e.id}_mut.png" alt="Mutated digit classified as ${e.pred}"><figcaption>mutated</figcaption></figure>
+      </div>
+      <div class="verdict"><span class="true">true 9</span><span class="pred">predicted ${e.pred}</span></div>
+    </div>`).join("");
+
+  // Counts of predicted labels from the run (hill climbing, random)
+  const counts = { 1: [15, 18], 2: [8, 4], 3: [58, 63], 4: [144, 34], 5: [40, 46], 7: [83, 25], 8: [27, 36] };
+  const max = 144;
+  document.getElementById("bars").innerHTML = Object.entries(counts).map(([k, [h, r]]) => `
+    <div class="row"><div class="k">as ${k}</div><div class="b">
+      <div class="bar h" style="width:${h / max * 85}%"><span>${h}</span></div>
+      <div class="bar r" style="width:${r / max * 85}%"><span>${r}</span></div>
+    </div></div>`).join("");
+</script>
+</body>
+</html>

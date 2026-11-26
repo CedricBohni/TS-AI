@@ -21,3 +21,5 @@ data/
 filtered_svgs/
 
 mutations/
+# Website assets
+!docs/assets/*.png

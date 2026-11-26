@@ -1,11 +1,17 @@
 {
     "name": "tig",
-    "image": "dockercontainervm/model-based-tig:latest",
+    "build": {
+        "dockerfile": "../Dockerfile",
+        "context": ".."
+    },
     "customizations": {
         "vscode": {
             "extensions": [
                 "ms-python.python"
-            ]
+            ],
+            "settings": {
+                "python.defaultInterpreterPath": "/usr/local/bin/python"
+            }
         }
     },
     "remoteUser": "user"
